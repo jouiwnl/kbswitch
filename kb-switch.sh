@@ -5,12 +5,12 @@
 #
 # Requer: brew install blueutil
 
-KB="xx-xx-xx-xx-xx-xx"   # endereco do teclado: veja em `blueutil --paired`
+KB="b0-be-83-e5-c2-97"   # endereco do teclado: veja em `blueutil --paired`
 
 POLL=1         # segundos entre checagens
-GRACE=1        # segundos desconectado antes de esquecer (0 = na primeira checagem)
+GRACE=0        # segundos desconectado antes de esquecer (0 = na primeira checagem)
 WAKE_GRACE=10  # logo apos o Mac acordar, espera isso pelo teclado antes de esquecer
-COOLDOWN=20    # segundos sem tentar parear depois de liberar (da a vez ao outro Mac)
+COOLDOWN=3     # segundos sem tentar parear depois de liberar (da a vez ao outro Mac)
 IDLE_MAX=10    # so tenta parear se este Mac recebeu entrada nos ultimos N segundos
                # (use um valor bem alto, ex. 999999, se so um Mac fica ligado por vez)
 

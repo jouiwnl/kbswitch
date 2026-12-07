@@ -15,3 +15,8 @@ xattr -c ~/.local/bin/kb-switch.sh ~/Library/LaunchAgents/local.kbswitch.plist
 
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.kbswitch.plist
 ```
+
+```
+cp kb-switch.sh ~/.local/bin/ && chmod +x ~/.local/bin/kb-switch.sh
+Launch kickstart -k gui/$(id -u)/local.kbswitch
+```
