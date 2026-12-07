@@ -21,7 +21,10 @@ cp kb-switch.sh ~/.local/bin/ && chmod +x ~/.local/bin/kb-switch.sh
 launchctl kickstart -k gui/$(id -u)/local.kbswitch
 ```
 
-## v3: troca coordenada pela rede
+## v3: troca coordenada pela rede (EXPERIMENTAL, nao funciona)
+
+> O `kb-switch.sh` voltou a ser a v2. A v3 esta em `kb-switch-v3-rede.sh`, so para referencia:
+> esquecer o teclado com ele ligado deixa o teclado preso ao Mac antigo ate ser desligado e ligado.
 
 Em **cada** Mac, crie `~/.config/kbswitch.conf` apontando para o **outro** Mac:
 

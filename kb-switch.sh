@@ -1,30 +1,18 @@
 #!/bin/bash
-# kb-switch.sh (v3: troca coordenada pela rede)
-# Rode uma copia em cada MacBook. Quando voce mexe no trackpad de um Mac que
-# esta sem o teclado, ele pede ao outro Mac (pela rede local) que libere o
-# Magic Keyboard; o outro esquece o teclado e avisa na hora, e este pareia
-# enquanto o teclado ainda esta acordado (sem precisar apertar teclas).
-# Sem rede (PEER vazio ou outro Mac dormindo), cai no modo antigo (v2).
+# kb-switch.sh (v2: liberacao rapida)
+# Esquece o Magic Keyboard quando ele some e pareia de novo quando ele
+# reaparece e este Mac esta em uso. Rode uma copia em cada MacBook.
 #
 # Requer: brew install blueutil
-# Config por Mac em ~/.config/kbswitch.conf (sobrescreve os valores abaixo):
-#   PEER="Nome-do-Outro-Mac.local"
-#   TOKEN="mesma-senha-nos-dois"
 
 KB="b0-be-83-e5-c2-97"   # endereco do teclado: veja em `blueutil --paired`
-PEER=""                  # nome do OUTRO Mac na rede (scutil --get LocalHostName + .local)
-PORT=47777               # porta TCP usada entre os dois Macs
-TOKEN="troque-isto"      # senha simples para so o outro Mac poder pedir o teclado
 
-POLL=0.5       # segundos entre checagens
-GRACE=1        # segundos desconectado antes de esquecer
+POLL=1         # segundos entre checagens
+GRACE=1        # segundos desconectado antes de esquecer (0 = na primeira checagem)
 WAKE_GRACE=10  # logo apos o Mac acordar, espera isso pelo teclado antes de esquecer
-IDLE_MAX=10    # so pede/pareia se este Mac recebeu entrada nos ultimos N segundos
-RELEASE_IDLE=2 # so libera para o outro Mac se ninguem mexeu NESTE Mac ha N segundos
-ASK_EVERY=2    # intervalo minimo entre pedidos ao outro Mac
-
-CONF="$HOME/.config/kbswitch.conf"
-[ -f "$CONF" ] && . "$CONF"
+COOLDOWN=3     # segundos sem tentar parear depois de liberar (da a vez ao outro Mac)
+IDLE_MAX=10    # so tenta parear se este Mac recebeu entrada nos ultimos N segundos
+               # (use um valor bem alto, ex. 999999, se so um Mac fica ligado por vez)
 
 # --- localiza o blueutil (o launchd nao herda o PATH do Homebrew) -----------
 BU="${BLUEUTIL:-}"
@@ -38,12 +26,8 @@ if [ -z "$BU" ]; then
   exit 1
 fi
 
+# aceita o endereco com ':' ou '-', maiusculo ou minusculo
 KB=$(printf '%s' "$KB" | tr 'A-F:' 'a-f-')
-
-STATE="${TMPDIR:-/tmp}/kbswitch"
-mkdir -p "$STATE"
-rmdir "$STATE/lock" 2>/dev/null
-echo 0 > "$STATE/released"
 
 log()       { echo "$(date '+%F %T') $*"; }
 notify()    { osascript -e "display notification \"$1\" with title \"Magic Keyboard\"" >/dev/null 2>&1 || true; }
@@ -51,87 +35,34 @@ bt_on()     { [ "$("$BU" --power 2>/dev/null)" = "1" ]; }
 connected() { [ "$("$BU" --is-connected "$KB" 2>/dev/null)" = "1" ]; }
 paired()    { "$BU" --paired 2>/dev/null | grep -q "address: $KB"; }
 idle()      { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/1000000000); exit}'; }
-send()      { [ -n "$PEER" ] && printf '%s %s\n' "$TOKEN" "$1" | nc -G 1 -w 1 "$PEER" "$PORT" >/dev/null 2>&1; }
 
-# trava simples para o laco principal e o ouvinte nao mexerem no BT ao mesmo tempo
-lock()      { local n=0; until mkdir "$STATE/lock" 2>/dev/null; do sleep 0.1; n=$((n+1)); [ $n -gt 150 ] && return 1; done; }
-unlock()    { rmdir "$STATE/lock" 2>/dev/null; }
+was_connected=0   # o teclado esteve conectado aqui desde que o Mac acordou?
+gone_since=0      # desde quando esta pareado mas desconectado (0 = nao esta)
+hold_until=0      # ate quando este Mac nao tenta parear
 
-# esquece o teclado e marca a hora (este Mac so volta a pegar com entrada nova)
+# forget N: esquece o teclado e fica N segundos sem tentar parear
 forget() {
   "$BU" --unpair "$KB" >/dev/null 2>&1
-  if paired; then log "falha ao esquecer o teclado"; return 1; fi
-  date +%s > "$STATE/released"
+  # o codigo de saida do --unpair nao e confiavel: confere na lista
+  if paired; then
+    log "falha ao esquecer o teclado"
+    return 1
+  fi
   log "teclado esquecido"
   notify "Teclado liberado"
+  hold_until=$(( $(date +%s) + $1 ))
+  was_connected=0
+  gone_since=0
 }
 
-# pareia e conecta; sucesso so se ficou conectado
-claim() {
-  lock || return 1
-  connected && { unlock; return 0; }
-  "$BU" --pair "$KB" >/dev/null 2>&1
-  "$BU" --connect "$KB" >/dev/null 2>&1
-  if connected; then
-    log "teclado pareado e conectado"
-    notify "Teclado conectado"
-    unlock; return 0
-  fi
-  unlock; return 1
-}
-
-# este Mac esta em uso, e houve entrada DEPOIS da ultima vez que liberou?
-wants_kb() {
-  local i rel now
-  i=$(idle); i=${i:-999999}
-  rel=$(cat "$STATE/released" 2>/dev/null || echo 0)
-  now=$(date +%s)
-  [ "$i" -lt "$IDLE_MAX" ] && [ "$i" -lt $((now - rel)) ]
-}
-
-# --- ouvinte: atende pedidos do outro Mac -----------------------------------
-listen() {
-  while true; do
-    nc -lk "$PORT" 2>/dev/null | while read -r tok cmd; do
-      [ "$tok" = "$TOKEN" ] || continue
-      case "$cmd" in
-        release)
-          if paired; then
-            i=$(idle)
-            if [ "${i:-0}" -ge "$RELEASE_IDLE" ]; then
-              lock && { forget; unlock; }
-              paired || send go
-            fi
-          else
-            send go
-          fi ;;
-        go)
-          log "outro Mac liberou o teclado"
-          claim ;;
-      esac
-    done
-    sleep 1
-  done
-}
-
-trap 'kill 0' EXIT
-if [ -n "$PEER" ]; then
-  listen &
-  log "iniciado (teclado $KB, outro Mac: $PEER:$PORT)"
-else
-  log "iniciado (teclado $KB, sem outro Mac configurado: modo v2)"
-fi
-
-was_connected=0
-gone_since=0
-last_ask=0
-peer_ok=0
+log "iniciado (teclado $KB, blueutil em $BU)"
 
 while true; do
   before=$(date +%s)
   sleep "$POLL"
   now=$(date +%s)
 
+  # se a espera durou muito mais que POLL, o Mac dormiu nesse meio-tempo
   if [ $((now - before)) -gt 5 ]; then
     log "Mac acordou"
     was_connected=0
@@ -139,6 +70,7 @@ while true; do
   fi
 
   if connected; then
+    # teclado em uso aqui: nada a fazer
     was_connected=1
     gone_since=0
     continue
@@ -155,29 +87,31 @@ while true; do
     waited=$((now - gone_since))
 
     if [ "$was_connected" = 1 ]; then
-      # teclado desligado/sumiu com o Mac acordado: libera rapido
+      # desligado com o Mac acordado: libera rapido e da a vez ao outro Mac
       if [ "$waited" -ge "$GRACE" ]; then
-        lock && { forget; unlock; }
-        was_connected=0; gone_since=0
+        forget "$COOLDOWN"
       fi
     elif [ "$waited" -ge "$WAKE_GRACE" ]; then
+      # registro que sobrou de antes (Mac dormiu ou o script reiniciou):
+      # tenta reconectar uma vez; se nao der, esquece sem cooldown
       "$BU" --connect "$KB" >/dev/null 2>&1
       if ! connected; then
-        lock && { forget; unlock; }
-        gone_since=0
+        forget 0
       fi
     fi
 
   else
+    # esquecido: tenta parear se este Mac esta em uso e fora do cooldown
     gone_since=0
-    wants_kb || continue
-
-    if [ -n "$PEER" ] && [ $((now - last_ask)) -ge "$ASK_EVERY" ]; then
-      last_ask=$now
-      if send release; then peer_ok=1; else peer_ok=0; fi
+    i=$(idle)
+    if [ "$now" -ge "$hold_until" ] && [ "${i:-999999}" -lt "$IDLE_MAX" ]; then
+      if "$BU" --pair "$KB" >/dev/null 2>&1; then
+        "$BU" --connect "$KB" >/dev/null 2>&1
+        if connected; then
+          log "teclado pareado e conectado"
+          notify "Teclado conectado"
+        fi
+      fi
     fi
-    # com o outro Mac respondendo, quem pareia e o ouvinte (ao receber "go");
-    # se ele nao responde (dormindo, sem rede), tenta direto como na v2
-    [ "$peer_ok" = 1 ] || claim
   fi
 done
