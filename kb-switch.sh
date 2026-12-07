@@ -1,5 +1,5 @@
 #!/bin/bash
-# kb-switch.sh (v2.1: detecta o desligamento do teclado na hora)
+# kb-switch.sh (v2.2: sem cooldown, tentativas curtas de pareamento)
 # Esquece o Magic Keyboard quando ele some e pareia de novo quando ele
 # reaparece e este Mac esta em uso. Rode uma copia em cada MacBook.
 #
@@ -7,11 +7,11 @@
 
 KB="b0-be-83-e5-c2-97"   # endereco do teclado: veja em `blueutil --paired`
 
-POLL=1         # segundos entre checagens
+POLL=0.3       # segundos entre checagens
 GRACE=0        # segundos desconectado antes de esquecer (0 = na hora)
 WAIT=30        # quanto tempo cada espera por desconexao dura (para detectar sono do Mac)
 WAKE_GRACE=10  # logo apos o Mac acordar, espera isso pelo teclado antes de esquecer
-COOLDOWN=3     # segundos sem tentar parear depois de liberar (da a vez ao outro Mac)
+PAIR_TIMEOUT=4 # desiste de uma tentativa de pareamento depois de N segundos e tenta de novo
 IDLE_MAX=10    # so tenta parear se este Mac recebeu entrada nos ultimos N segundos
                # (use um valor bem alto, ex. 999999, se so um Mac fica ligado por vez)
 
@@ -39,9 +39,9 @@ idle()      { ioreg -c IOHIDSystem | awk '/HIDIdleTime/ {print int($NF/100000000
 
 was_connected=0   # o teclado esteve conectado aqui desde que o Mac acordou?
 gone_since=0      # desde quando esta pareado mas desconectado (0 = nao esta)
-hold_until=0      # ate quando este Mac nao tenta parear
+released_at=0     # quando este Mac liberou o teclado pela ultima vez
 
-# forget N: esquece o teclado e fica N segundos sem tentar parear
+# esquece o teclado
 forget() {
   "$BU" --unpair "$KB" >/dev/null 2>&1
   # o codigo de saida do --unpair nao e confiavel: confere na lista
@@ -51,13 +51,28 @@ forget() {
   fi
   log "teclado esquecido"
   notify "Teclado liberado"
-  hold_until=$(( $(date +%s) + $1 ))
+  released_at=$(date +%s)
   was_connected=0
   gone_since=0
 }
 
 # blueutil >= 2.7 avisa na hora quando o teclado desconecta
 if "$BU" --help 2>&1 | grep -q -- '--wait-disconnect'; then HAS_WAIT=1; else HAS_WAIT=0; fi
+
+# tenta parear, mas desiste depois de PAIR_TIMEOUT segundos: uma tentativa
+# com o teclado ainda desligado pode travar muito tempo e atrasar a proxima
+try_pair() {
+  "$BU" --pair "$KB" >/dev/null 2>&1 &
+  local pid=$! n=0
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 0.2; n=$((n+1))
+    if [ "$n" -ge $((PAIR_TIMEOUT * 5)) ]; then
+      kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+      return 1
+    fi
+  done
+  wait "$pid"
+}
 
 log "iniciado (teclado $KB, blueutil em $BU, aviso instantaneo: $HAS_WAIT)"
 
@@ -109,23 +124,24 @@ while true; do
       # desligado com o Mac acordado: libera rapido e da a vez ao outro Mac
       if [ "$waited" -ge "$GRACE" ]; then
         t=$(date +%s)
-        forget "$COOLDOWN" && log "(esquecer levou $(( $(date +%s) - t ))s)"
+        forget && log "(esquecer levou $(( $(date +%s) - t ))s)"
       fi
     elif [ "$waited" -ge "$WAKE_GRACE" ]; then
       # registro que sobrou de antes (Mac dormiu ou o script reiniciou):
       # tenta reconectar uma vez; se nao der, esquece sem cooldown
       "$BU" --connect "$KB" >/dev/null 2>&1
       if ! connected; then
-        forget 0
+        forget
       fi
     fi
 
   else
-    # esquecido: tenta parear se este Mac esta em uso e fora do cooldown
+    # esquecido: pareia se este Mac esta em uso, com entrada DEPOIS de ter
+    # liberado o teclado (assim ele nao pega de volta sozinho ao desligar)
     gone_since=0
-    i=$(idle)
-    if [ "$now" -ge "$hold_until" ] && [ "${i:-999999}" -lt "$IDLE_MAX" ]; then
-      if "$BU" --pair "$KB" >/dev/null 2>&1; then
+    i=$(idle); i=${i:-999999}
+    if [ "$i" -lt "$IDLE_MAX" ] && [ "$i" -lt $((now - released_at)) ]; then
+      if try_pair; then
         "$BU" --connect "$KB" >/dev/null 2>&1
         if connected; then
           log "teclado pareado e conectado"
